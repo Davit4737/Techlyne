@@ -27,7 +27,7 @@ export function verifyPaddleSignature(rawBody, signatureHeader, secret) {
   const h1 = parts.h1;
   if (!ts || !h1) return false;
 
-  const expected = crypto.createHmac("sha256", secret).update(`${ts}:${rawBody}`).digest("hex");
+  const expected = crypto.createHmac("sha256", secret.trim()).update(`${ts}:${rawBody}`).digest("hex");
   const a = Buffer.from(expected, "hex");
   const b = Buffer.from(h1, "hex");
   if (a.length !== b.length) return false;
@@ -151,6 +151,28 @@ export async function getSubscription(subscriptionId) {
   const sub = (await res.json())?.data;
   if (!sub) return { ok: true, subscription: null };
   return { ok: true, subscription: { status: sub.status || null, priceId: sub.items?.[0]?.price?.id || null } };
+}
+
+// Cancels a subscription immediately. Used by the webhook to kill duplicate checkouts so one
+// business can never hold two live subscriptions (or stack free trials). Needs the API key's
+// "Subscriptions: Write" permission.
+export async function cancelSubscription(subscriptionId) {
+  if (!isPaddleConfigured()) return { ok: false, error: "Paddle is not configured" };
+  if (!subscriptionId) return { ok: false, error: "No subscription id" };
+
+  const res = await fetch(`${apiBase()}/subscriptions/${encodeURIComponent(subscriptionId)}/cancel`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.PADDLE_API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ effective_from: "immediately" }),
+  });
+  if (!res.ok) {
+    console.error("Paddle cancelSubscription error:", res.status, await res.text());
+    return { ok: false, error: "Could not cancel subscription" };
+  }
+  return { ok: true };
 }
 
 // Creates a Paddle-hosted "customer portal" session so an owner can update payment details,
