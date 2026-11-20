@@ -8,14 +8,14 @@
 // original — a byte-for-byte reformat (key order, spacing) is enough to break the HMAC.
 export const config = { api: { bodyParser: false } };
 
-import { verifyPaddleSignature, planFromPriceId, LIVE_STATUSES } from "./_lib/paddle.js";
+import { verifyPaddleSignature, planFromPriceId, LIVE_STATUSES, cancelSubscription } from "./_lib/paddle.js";
 import { getBusinessById, getBusinessByPaddleCustomer, updateBusiness } from "./_lib/db.js";
 
 function readRawBody(req) {
   return new Promise((resolve, reject) => {
-    let data = "";
-    req.on("data", (chunk) => (data += chunk));
-    req.on("end", () => resolve(data));
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
 }
@@ -69,6 +69,18 @@ export default async function handler(req, res) {
     // so Paddle doesn't keep retrying a webhook we can never resolve.
     console.warn("Paddle webhook: no matching business", { type, businessId, customerId: data.customer_id });
     return res.status(200).json({ received: true, matched: false });
+  }
+
+  // One live subscription per business. If a different one shows up while we already have a
+  // live one, it's a duplicate checkout: cancel it and ignore its events.
+  const currentId = business.paddle_subscription_id;
+  const currentLive = LIVE_STATUSES.has(business.subscription_status);
+  if (currentId && data.id && currentId !== data.id && currentLive) {
+    if (LIVE_STATUSES.has(data.status)) {
+      console.warn("Duplicate subscription, cancelling", { business: business.id, dup: data.id });
+      await cancelSubscription(data.id);
+    }
+    return res.status(200).json({ received: true, ignored: "duplicate_subscription" });
   }
 
   const status = data.status; // 'trialing' | 'active' | 'past_due' | 'paused' | 'canceled'
